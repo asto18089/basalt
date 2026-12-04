@@ -20,6 +20,7 @@ int main() {
     check(kv_has_batch_kernels("k8v5", 1024), "a resident-budget k8v5 runs shared windows");
     check(kv_has_batch_kernels("nvfp4", 0), "a resident nvfp4 runs shared windows (rotated keys, gated in the merge)");
     check(kv_has_batch_kernels("nvfp4", 20480), "a streamed nvfp4 runs shared windows");
+    check(!kv_has_batch_kernels("nvfp4-direct", 0), "an unrotated nvfp4-direct takes turns");
     check(!kv_has_batch_kernels("k8v4", 0), "k8v4 has no segment attention: it takes turns");
 
     check(batch_slots_off_reason(false, 2, false, false, "int8", 0) != nullptr, "slots require --serve");
