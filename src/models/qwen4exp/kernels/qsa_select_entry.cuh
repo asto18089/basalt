@@ -41,10 +41,11 @@ int score_grid_ctas() {
 
 void qsa_block_scores(const float* pooled, int64_t pooled_stride, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
                       int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks,
-                      bool skip_identity) {
+                      bool skip_identity, const uint8_t* pooled_fp8) {
     if (nq <= 0) return;
     if (s.idx_dim == 256) {   // Qwen4-MoE's indexer head: the wide kernel (qsa_select_wide.cu)
-        qsa_block_scores_wide(pooled, pooled_stride, dead, q_idx, steps, nq, max_blocks, s, scores, stream, active_blocks);
+        qsa_block_scores_wide(pooled, pooled_stride, dead, q_idx, steps, nq, max_blocks, s, scores, stream, active_blocks,
+                              pooled_fp8);
         return;
     }
     if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > 65535 || pooled_stride < IDX_DIM) {
@@ -55,17 +56,26 @@ void qsa_block_scores(const float* pooled, int64_t pooled_stride, const float* d
     // read the extent from steps on device. A grid sized for max_blocks would launch work for unused KV.
     if (active_blocks <= 0 && nq <= kVerifySegMaxT) {
         const dim3 g((unsigned) score_grid_ctas());
+        const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
         const auto go = [&](auto kernel, dim3 grid) {
-            launch_pdl(kernel, grid, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pooled, pooled_stride, dead, q_idx, steps,
+            launch_pdl(kernel, grid, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk, pooled_stride, dead, q_idx, steps,
                        (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
         };
-        if (nq == 1) go(block_scores_rg_kernel<1, 0>, g);
-        else if (nq <= 2) go(block_scores_rg_kernel<2, 0>, g);
-        else if (nq <= 4) go(block_scores_rg_kernel<4, 0>, g);
-        else {   // rows of four queries side by side, the grid's CTAs split between them, reading the same key rows: each
-                 // lane keeps four rows in flight
+        if (nq == 1) {
+            if (pooled_fp8 != nullptr) go(block_scores_rg_kernel<1, 0, true>, g);
+            else go(block_scores_rg_kernel<1, 0>, g);
+        } else if (nq <= 2) {
+            if (pooled_fp8 != nullptr) go(block_scores_rg_kernel<2, 0, true>, g);
+            else go(block_scores_rg_kernel<2, 0>, g);
+        } else if (nq <= 4) {
+            if (pooled_fp8 != nullptr) go(block_scores_rg_kernel<4, 0, true>, g);
+            else go(block_scores_rg_kernel<4, 0>, g);
+        } else {   // rows of four queries side by side, the grid's CTAs split between them, reading the same key rows: each
+                   // lane keeps four rows in flight
             const unsigned rows = (unsigned) ((nq + 3) / 4);
-            go(block_scores_rg_kernel<4, 4>, dim3(g.x / rows > 0 ? g.x / rows : 1u, rows));
+            const dim3 gg(g.x / rows > 0 ? g.x / rows : 1u, rows);
+            if (pooled_fp8 != nullptr) go(block_scores_rg_kernel<4, 4, true>, gg);
+            else go(block_scores_rg_kernel<4, 4>, gg);
         }
         const cudaError_t e = cudaGetLastError();
         if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores rg: %s", cudaGetErrorString(e)); core::end_engine(1); }
@@ -73,17 +83,22 @@ void qsa_block_scores(const float* pooled, int64_t pooled_stride, const float* d
     }
     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
     const dim3 grid((unsigned) ((reach + SCORE_WARPS - 1) / SCORE_WARPS), (unsigned) nq);
-    block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pooled, pooled_stride, dead, q_idx, steps, max_blocks,
-                                                                              scores);
+    const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+    if (pooled_fp8 != nullptr)
+        block_scores_kernel<true><<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx,
+                                                                                        steps, max_blocks, scores);
+    else
+        block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx, steps,
+                                                                                  max_blocks, scores);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores: %s", cudaGetErrorString(e)); core::end_engine(1); }
 }
 
 void qsa_block_scores_seg(const QsaSegTable& t, const float* q_idx, const int32_t* steps, int64_t nq, int64_t max_blocks,
-                          const QsaShapes& s, float* scores, void* stream, bool skip_identity) {
+                          const QsaShapes& s, float* scores, void* stream, bool skip_identity, const uint8_t* pooled_fp8) {
     if (nq <= 0) return;
     if (s.idx_dim == 256) {
-        qsa_block_scores_seg_wide(t, q_idx, steps, nq, max_blocks, s, scores, stream);
+        qsa_block_scores_seg_wide(t, q_idx, steps, nq, max_blocks, s, scores, stream, pooled_fp8);
         return;
     }
     if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > 65535 * 16 || t.n_rows < nq ||
@@ -98,9 +113,14 @@ void qsa_block_scores_seg(const QsaSegTable& t, const float* q_idx, const int32_
         sub.rows = t.rows + off;
         sub.n_rows = t.n_rows - (int) off;
         const int chunk = (int) (nq - off < kSegPlanMax ? nq - off : kSegPlanMax);
-        launch_pdl(block_scores_seg_kernel, dim3(gx), dim3(SEG_WARPS * 32), 0, (cudaStream_t) stream, sub,
-                   q_idx + (size_t) off * IDX_HEADS * IDX_DIM, steps + (size_t) off * kStepCount, chunk, max_blocks,
-                   scores + (size_t) off * max_blocks, skip_identity ? 1 : 0);
+        if (pooled_fp8 != nullptr)
+            launch_pdl(block_scores_seg_kernel<true>, dim3(gx), dim3(SEG_WARPS * 32), 0, (cudaStream_t) stream, sub,
+                       q_idx + (size_t) off * IDX_HEADS * IDX_DIM, steps + (size_t) off * kStepCount, chunk, max_blocks,
+                       scores + (size_t) off * max_blocks, skip_identity ? 1 : 0);
+        else
+            launch_pdl(block_scores_seg_kernel<false>, dim3(gx), dim3(SEG_WARPS * 32), 0, (cudaStream_t) stream, sub,
+                       q_idx + (size_t) off * IDX_HEADS * IDX_DIM, steps + (size_t) off * kStepCount, chunk, max_blocks,
+                       scores + (size_t) off * max_blocks, skip_identity ? 1 : 0);
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores_seg: %s", cudaGetErrorString(e)); core::end_engine(1); }
@@ -126,9 +146,12 @@ bool tc_device_ok() {
     if (!attr[dev].load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lk(opt_in_mutex());
         if (!attr[dev].load(std::memory_order_relaxed)) {
+            // both instantiations opt in: the FP32 one and the E4M3-pooled one (--indexer-fp8), whichever launches
             const int bytes = (TC_QT * TC_QS + TC_NB * TC_KS) * (int) sizeof(float);
-            if (cudaFuncSetAttribute(block_scores_tc_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
-                cudaSuccess) {
+            if (cudaFuncSetAttribute(block_scores_tc_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
+                    cudaSuccess ||
+                cudaFuncSetAttribute(block_scores_tc_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
+                    cudaSuccess) {
                 cudaGetLastError();
                 return false;
             }
@@ -140,7 +163,8 @@ bool tc_device_ok() {
 }  // namespace
 
 bool qsa_block_scores_tc(const float* pooled, int64_t pooled_stride, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
-                         int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks) {
+                         int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks,
+                         const uint8_t* pooled_fp8) {
     if (nq <= 0) return true;
     if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > 65535 * TC_QT) return false;
     if (!tc_device_ok()) return false;
@@ -148,8 +172,13 @@ bool qsa_block_scores_tc(const float* pooled, int64_t pooled_stride, const float
     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
     const int64_t per = (int64_t) TC_NB * TC_ITER;
     const dim3 grid((unsigned) ((reach + per - 1) / per), (unsigned) ((nq + TC_QT - 1) / TC_QT));
-    block_scores_tc_kernel<<<grid, 128, bytes, (cudaStream_t) stream>>>(pooled, pooled_stride, q_idx, steps, nq, max_blocks, reach,
-                                                                         scores);
+    const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+    if (pooled_fp8 != nullptr)
+        block_scores_tc_kernel<true><<<grid, 128, bytes, (cudaStream_t) stream>>>(pk, pooled_stride, q_idx, steps, nq,
+                                                                                  max_blocks, reach, scores);
+    else
+        block_scores_tc_kernel<<<grid, 128, bytes, (cudaStream_t) stream>>>(pk, pooled_stride, q_idx, steps, nq,
+                                                                            max_blocks, reach, scores);
     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores_tc: %s", cudaGetErrorString(e)); core::end_engine(1); }
@@ -163,7 +192,11 @@ bool qsa_block_scores_bf16_ready(const QsaShapes& s) {
     cudaGetDevice(&dev);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
-        if (cudaFuncSetAttribute(block_scores_bf16_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) != cudaSuccess) {
+        // both instantiations opt in: the FP32 one and the E4M3-pooled one (--indexer-fp8), whichever launches
+        if (cudaFuncSetAttribute(block_scores_bf16_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
+                cudaSuccess ||
+            cudaFuncSetAttribute(block_scores_bf16_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
+                cudaSuccess) {
             cudaGetLastError();
             return false;
         }
@@ -173,7 +206,8 @@ bool qsa_block_scores_bf16_ready(const QsaShapes& s) {
 }
 
 bool qsa_block_scores_bf16(const float* pooled, int64_t pooled_stride, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
-                           int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks) {
+                           int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks,
+                           const uint8_t* pooled_fp8) {
     if (nq <= 0) return true;
     if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > 65535 * BF_QT) return false;
     if (!tc_device_ok()) return false;
@@ -182,7 +216,7 @@ bool qsa_block_scores_bf16(const float* pooled, int64_t pooled_stride, const flo
     cudaGetDevice(&dev);
     if (dev < 0 || dev >= 64) return false;
     if (!attr[dev].load(std::memory_order_acquire)) {
-        if (cudaFuncSetAttribute(block_scores_bf16_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
+        if (cudaFuncSetAttribute(block_scores_bf16_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
             cudaSuccess) {
             cudaGetLastError();
             return false;
@@ -197,8 +231,13 @@ bool qsa_block_scores_bf16(const float* pooled, int64_t pooled_stride, const flo
     int64_t stripes = (4 * (int64_t) sms + tiles - 1) / tiles;
     if (stripes > stages / 8) stripes = stages / 8;   // at least eight stages a CTA: its queries' fragments amortized
     if (stripes < 1) stripes = 1;
-    block_scores_bf16_kernel<<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, (cudaStream_t) stream>>>(
-        pooled, pooled_stride, q_idx, steps, nq, max_blocks, reach, scores);
+    const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+    if (pooled_fp8 != nullptr)
+        block_scores_bf16_kernel<true><<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, (cudaStream_t) stream>>>(
+            pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, scores);
+    else
+        block_scores_bf16_kernel<<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, (cudaStream_t) stream>>>(
+            pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, scores);
     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {

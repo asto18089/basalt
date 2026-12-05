@@ -330,6 +330,11 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     struct KvWindowGuard {
         ~KvWindowGuard() { basalt::core::qsa_set_kv_window_rows(0); }
     } kv_window_guard;
+    // the indexer's pooled keys as plain E4M3 codes, one byte per value and no scale (vLLM's
+    // --attention-config.indexer_kv_dtype fp8, SGLang's --qsa-indexer-dtype fp8_e4m3): a quarter of the FP32
+    // rows' bytes.  The raw tail and spare key stay FP32, as the official engines' own (bf16) ring does.
+    // With the KV formats above: before any session or drafter state is sized or created.
+    basalt::core::qsa_set_indexer_fp8(o.indexer_fp8);
     if (const auto code = cli::validate_kv_streaming(o)) return *code;
     if (const auto code = cli::validate_kv_disk(o, split_mode)) return *code;
     if (!o.kv_disk.empty()) o.conversation_cache_slots = 0;
