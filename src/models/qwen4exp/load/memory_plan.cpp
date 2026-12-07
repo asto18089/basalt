@@ -48,7 +48,8 @@ struct KvSwitches {
     KvSwitches(const std::string& kv, int64_t resident, const std::string& disk_dir, int window_rows,
                bool indexer_fp8 = false) {
         basalt::core::qsa_set_kv_int8(kv == "int8");
-        basalt::core::qsa_set_kv_fp4(kv == "nvfp4");
+        basalt::core::qsa_set_kv_fp4(kv == "nvfp4" || kv == "nvfp4-direct");
+        basalt::core::qsa_set_kv_fp4_rot(kv != "nvfp4-direct");
         basalt::core::qsa_set_indexer_fp8(indexer_fp8);
         basalt::core::qsa_set_kv_hybrid(kv == "k8v4");
         basalt::core::qsa_set_kv_k8v5(kv == "k8v5");
@@ -60,6 +61,7 @@ struct KvSwitches {
     ~KvSwitches() {
         basalt::core::qsa_set_kv_int8(false);
         basalt::core::qsa_set_kv_fp4(false);
+        basalt::core::qsa_set_kv_fp4_rot(false);
         basalt::core::qsa_set_indexer_fp8(false);
         basalt::core::qsa_set_kv_hybrid(false);
         basalt::core::qsa_set_kv_k8v5(false);
