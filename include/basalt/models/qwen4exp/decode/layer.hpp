@@ -314,8 +314,9 @@ int64_t qsa_kv_resident();
 void qsa_set_kv_disk_dir(const std::string& dir);
 const std::string& qsa_kv_disk_dir();
 /// The fewest resident cells a streamed layer may have: one verify window's selections must fit at once, with room
-/// to spare - the window's rows x 514 whole blocks (kv_stream.hpp), floored at main's 20,480 cells for 8-row windows.
-/// The rows are the process's widest window, set with the KV flags below.
+/// to spare - the window's rows x the selection width in whole blocks (kv_stream.hpp), floored at main's 20,480 cells
+/// for 8-row windows (40,960 under --indexer-fp8, whose selection budget doubles). The width follows the budget, so
+/// --indexer-fp8 also doubles this floor; the rows are the process's widest window, set with the KV flags below.
 int64_t qsa_kv_resident_min();
 /// The same for windows of `rows` queries: kernels::solo_window_rows at the run's flags (a slot run resolves a
 /// segment at a time, so its segments, not the batch window's total, are the bound).
@@ -387,6 +388,12 @@ bool qsa_kv_k8v5();
 /// bit for bit what ran before.
 void qsa_set_indexer_fp8(bool enabled);
 bool qsa_indexer_fp8();
+/// The selection budget this engine runs the QSA indexer with: the pack's `attention.indexer.top_k`,
+/// doubled under `--indexer-fp8`.  The codes' E4M3 rounding moves marginal deep-context block selections
+/// (a few percent of score noise against a ~512-block cut), so the budget - not the storage, which stays
+/// the official unscaled E4M3 - is what compensates; the fp32 path keeps the pack's own value bit for bit.
+/// Every shapes fill and buffer carve takes this, not the geometry's raw field.
+int64_t qsa_idx_top_k_budget(int64_t pack_top_k);
 /// The state's KV format for the block-moving functions of kv_stream.hpp (kKvF16 / kKvInt8 / kKvQ4 / kKvK8V5).
 inline int qsa_kv_format(const QsaState& st) {
     // A hybrid K8V4 state is mode 0 only and never reaches the block movers; refuse rather than let it

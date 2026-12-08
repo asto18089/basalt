@@ -151,12 +151,22 @@ const std::string& qsa_kv_disk_dir() { return g_kv_disk_dir; }
 // main sized the streamed minimum for 8-row windows; the start sets the run's own width with the KV flags.
 void qsa_set_kv_window_rows(int rows) { g_kv_window_rows = rows > 0 ? rows : 8; }
 int qsa_kv_window_rows() { return g_kv_window_rows; }
+int64_t qsa_idx_top_k_budget(int64_t pack_top_k) {
+    // E4M3's rounding is a scale-free few percent of noise on every pooled value, and a block score moves
+    // with it - exactly where deep-context selections are marginal: 512 blocks of budget against ~130k
+    // candidate blocks at 520k, and the needle gate's failures are blocks the FP32 scorer keeps comfortably
+    // inside the cut while the coded scorer drops below it.  The budget is the compensation; the storage
+    // stays the official unscaled E4M3, and the fp32 path keeps the pack's own value.
+    return qsa_indexer_fp8() ? 2 * pack_top_k : pack_top_k;
+}
 int64_t qsa_kv_resident_min_for_rows(int rows) {
-    // every block a window's resolves can name, as cells (kv_stream.hpp); main's 20,480 stays the floor, so a
-    // width-8 run sizes exactly as it did before the window widened.
-    const QsaShapes s = basalt::kernels::qsa_real_shapes();
+    // every block a window's resolves can name, as cells (kv_stream.hpp), with the selection budget the engine
+    // runs (doubled under --indexer-fp8); main's 20,480 stays the floor, doubled under the flag.
+    QsaShapes s = basalt::kernels::qsa_real_shapes();
+    s.idx_top_k = qsa_idx_top_k_budget(s.idx_top_k);
     const int64_t need = basalt::kernels::kv_stream_window_blocks(s, rows) * s.page_size;
-    return need > 20480 ? need : 20480;
+    const int64_t floor = qsa_indexer_fp8() ? 40960 : 20480;
+    return need > floor ? need : floor;
 }
 int64_t qsa_kv_resident_min() { return qsa_kv_resident_min_for_rows(g_kv_window_rows); }
 uint64_t qsa_kv_host_bytes() { return g_kv_host_bytes; }
