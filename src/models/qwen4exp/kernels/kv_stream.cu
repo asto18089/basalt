@@ -309,7 +309,8 @@ void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const Kv
     }
     // one sweep step looks at RT consecutive slots `(hand + thread) % n_slots`; with fewer slots than RT two
     // threads see the same slot and may both take it for two different misses.  The engine never streams with fewer
-    // than qsa_kv_resident_min() / page_size slots - 5,120 for an 8-row window, more as the window widens - so this
+    // than qsa_kv_resident_min() / page_size slots - 5,120 for an 8-row window, 10,240 with --indexer-fp8, and
+    // more as the window widens - so this
     // is a guard, not a limit.
     if (m.n_slots < kKvStreamMinSlots) {
         basalt::log::error("basalt", "kv_stream: %lld slots is fewer than the resolve block (%d): the clock sweep would take a "
