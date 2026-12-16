@@ -45,9 +45,11 @@ constexpr uint64_t kMiB = 1ull << 20;
 
 // The session sizes use the same KV format and resident window as run_engine. Clear both on the way out.
 struct KvSwitches {
-    KvSwitches(const std::string& kv, int64_t resident, const std::string& disk_dir, int window_rows) {
+    KvSwitches(const std::string& kv, int64_t resident, const std::string& disk_dir, int window_rows,
+               bool indexer_fp8 = false) {
         basalt::core::qsa_set_kv_int8(kv == "int8");
         basalt::core::qsa_set_kv_fp4(kv == "nvfp4");
+        basalt::core::qsa_set_indexer_fp8(indexer_fp8);
         basalt::core::qsa_set_kv_hybrid(kv == "k8v4");
         basalt::core::qsa_set_kv_k8v5(kv == "k8v5");
         basalt::core::qsa_set_kv_resident(resident);
@@ -58,6 +60,7 @@ struct KvSwitches {
     ~KvSwitches() {
         basalt::core::qsa_set_kv_int8(false);
         basalt::core::qsa_set_kv_fp4(false);
+        basalt::core::qsa_set_indexer_fp8(false);
         basalt::core::qsa_set_kv_hybrid(false);
         basalt::core::qsa_set_kv_k8v5(false);
         basalt::core::qsa_set_kv_resident(0);
@@ -473,6 +476,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         p.reason = std::string("qwen4exp: ") + reason;
         return;
     }
+    // every size below is the asked KV format's: the sessions', the floor's conversations' (read by plan_kv_floor) and the
+    // drafter's.  The window width follows the asked batch: if the run's slots fall back to solo, the start narrows
+    // --spec back to this window (sessions.cpp) and never widens past it, so no run outgrows the sized page tables
+    const KvSwitches kv_switches(ask.kv, raw_o.kv_resident, raw_o.kv_disk, cli::kv_stream_window_rows(raw_o), raw_o.indexer_fp8);
     {
         Options ask_o = raw_o;
         ask_o.kv = ask.kv;
@@ -481,10 +488,6 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
             return;
         }
     }
-    // every size below is the asked KV format's: the sessions', the floor's conversations' (read by plan_kv_floor) and the
-    // drafter's.  The window width follows the asked batch: if the run's slots fall back to solo, the start narrows
-    // --spec back to this window (sessions.cpp) and never widens past it, so no run outgrows the sized page tables
-    const KvSwitches kv_switches(ask.kv, raw_o.kv_resident, raw_o.kv_disk, cli::kv_stream_window_rows(raw_o));
     const PlanPack& k = ask.reads->get<PlanPack>([&](PlanPack& t) { read_pack(ask, raw_o, split, t); });
     if (!k.reason.empty()) {
         p.reason = k.reason;
