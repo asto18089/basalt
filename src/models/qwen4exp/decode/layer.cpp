@@ -364,6 +364,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         // rows.  The pooled row bytes follow the storage: E4M3 codes are one byte a value, the FP32 rows four.
         const uint64_t row = (uint64_t) s.idx_dim * (g_idx_fp8 ? 1 : 4), rope_row = (uint64_t) (s.n_rot / 2) * 4;
         const bool pooled_grouped = grouped && grp->pooled >= 0;
+        st.idx_pooled_grouped = pooled_grouped;
         if (pooled_grouped && grp->pooled_taken >= grp->layers) {
             basalt::log::error("basalt", "elastic KV: a state's pooled keys do not fit the session's shared range");
             return 0;
@@ -663,7 +664,7 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
     cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
     // elastic: the pooled rows of the backed pages and the spare rows past them (mapping more zeroes the rest)
-    const KvArena* pooled_in = st.idx_pooled_stride != s.idx_dim ? st.kv_group : st.kv_arena;   // the range backing them
+    const KvArena* pooled_in = st.idx_pooled_grouped ? st.kv_group : st.kv_arena;   // the range backing them
     const int64_t pooled_rows =
         pooled_in != nullptr ? std::min(st.idx_pooled_rows, pooled_in->cells() / s.idx_block + 2) : st.idx_pooled_rows;
     // E4M3 code 0 is +0.0: a zeroed FP8 row is the zeroed FP32 row's image, as a fresh sequence's zeros() wants.

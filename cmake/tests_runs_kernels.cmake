@@ -694,6 +694,11 @@ add_executable(qsa_scores_parity tests/models/qwen4exp/kernels/qsa_scores_parity
 target_include_directories(qsa_scores_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(qsa_scores_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME qsa_scores_parity COMMAND qsa_scores_parity 20)
+# the FP8 pooled-key scorers (--indexer-fp8): bitwise the FP32 readers over the decoded rows
+add_executable(qsa_scores_fp8_parity tests/models/qwen4exp/kernels/qsa_scores_fp8_parity.cpp)
+target_include_directories(qsa_scores_fp8_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(qsa_scores_fp8_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME qsa_scores_fp8_parity COMMAND qsa_scores_fp8_parity)
 endif()
 add_executable(dequant_f16_parity tests/kernels/dequant_f16_parity.cpp)
 target_include_directories(dequant_f16_parity PRIVATE ${_gpu_include_directories})

@@ -2,6 +2,7 @@
 #include "basalt/models/qwen4exp/options.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "models/qwen4exp/cli/options.hpp"
+#include "basalt/models/qwen4exp/decode/layer.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -169,6 +170,17 @@ int main() {
             bad = true;
         }
         if (bad) ++fail;
+    }
+
+    // --indexer-fp8 doubles the streamed residency floor (40,960 cells)
+    {
+        basalt::core::qsa_set_indexer_fp8(true);
+        Options o = base_valid();
+        o.kv_resident = 32768;
+        if (!expect_err(o, false, "40960", "indexer-fp8 below doubled min")) ++fail;
+        o.kv_resident = 40960;
+        if (!expect_null(o, false, "indexer-fp8 at doubled min")) ++fail;
+        basalt::core::qsa_set_indexer_fp8(false);
     }
 
     // Concurrent slots rejected.

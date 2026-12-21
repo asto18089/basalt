@@ -63,7 +63,9 @@ bool checkpoint_targets(const SessionState& ss, const ModelGeometry& g, size_t t
         const auto& st = owned(ss, j);
         const auto block = basalt::kernels::qsa_real_shapes().idx_block;
         size_t pooled_bytes = 0;
-        if (!st.idx_tail || !st.idx_dead || !st.idx_block_pos || (!st.idx_pooled && !st.idx_pooled_fp8) ||
+        const bool pooled_ok = st.idx_fp8 ? (st.idx_pooled_fp8 != nullptr && st.idx_pooled == nullptr)
+                                          : (st.idx_pooled != nullptr && st.idx_pooled_fp8 == nullptr);
+        if (!st.idx_tail || !st.idx_dead || !st.idx_block_pos || !pooled_ok ||
             st.max_cells < 0 || tokens > (uint64_t) st.max_cells ||
             (tokens && tokens / (uint64_t) block >= (uint64_t) std::max<int64_t>(0, st.idx_pooled_rows)) ||
             !product(pooled_bytes, {tokens / (uint64_t) block + 1, (uint64_t) g.idx_key_dim,

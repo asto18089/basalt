@@ -259,6 +259,7 @@ struct QsaState {
     /// `idx_pooled_fp8` rows sit `idx_pooled_stride` bytes apart, the same numbers as the float stride.
     bool idx_fp8 = false;
     uint8_t* idx_pooled_fp8 = nullptr;  ///< (max_cells/idx_block + 2, idx_dim) E4M3 codes (idx_fp8 true)
+    bool idx_pooled_grouped = false;    ///< pooled rows are a tenant of QsaKvGroup's interleaved range
     int32_t* idx_block_pos = nullptr;
 
     float* cos_tab = nullptr;        ///< (max_cells, n_rot/2), built on the HOST in float64
