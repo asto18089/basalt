@@ -14,6 +14,8 @@
 //   native_qsa_indexer_commit_layers     (tail restored from the snapshot, then the rows appended in order)
 //   native_qsa_indexer_commit_seg        (per (layer, segment) commits over a slot table)
 //   qsa_dec_kv_post with part = 2        (the fused verify post's indexer_append_row<TAB, FP8>, standalone)
+//   qsa_dec_idx_post                     (the merged verify launch's indexer_rows_pre/indexer_append_reg)
+//   qsa_dec_kv_post_seg                  (the batch verify launch's per-slot FP8 appends)
 //   native_qsa_indexer_spare_codes       (the restores' recode: fp32 dead in, coded spare row out)
 //
 // The host oracle never re-implements the device's rsqrtf or trigonometry: the FP32 writer's own rows ARE the
@@ -708,6 +710,124 @@ int main(int argc, char** argv) {
             }
             require("fused post: the fp8 sides' fp32 rows and the guard row stayed canary", bad1 == 0,
                     std::to_string(bad1) + " words/bytes moved");
+        }
+        // qsa_dec_idx_post: the upstream merged verify launch drives indexer_rows_pre/indexer_append_reg
+        // (PRE = 8 loaded rows plus the steady-state loop for windows longer than 8)
+        {
+            Side i8 = make_side(MC5, ID, true), nf = make_side(MC5, ID, false), rf = make_side(MC5, ID, true);
+            seed_side(i8, tail_h, dead_h);
+            seed_side(nf, tail_h, dead_h);
+            seed_side(rf, tail_h, dead_h);
+            k::QsaDecQPost q;   // q_idx null: only the indexer block launches
+            int64_t ip = 0;
+            long long ibad = 0;
+            const int ns_idx[] = {12, 10, 3, 9};
+            for (int n : ns_idx) {
+                const std::vector<float> raws = randvec(rng, (size_t) n * ID, 2.0f);
+                up(d_raw, raws);
+                std::vector<int32_t> stp((size_t) n * k::kStepCount, 0), rp((size_t) n);
+                for (int t = 0; t < n; ++t) {
+                    stp[(size_t) t * k::kStepCount + k::kStepPos] = (int32_t) ip + t;
+                    rp[(size_t) t] = (int32_t) ip + t + 5;
+                }
+                up(d_steps, stp);
+                up(d_rp, rp);
+                k::qsa_dec_idx_post(fused_args(i8, n, true), q, n, S_, sc, cs);
+                k::qsa_dec_idx_post(fused_args(nf, n, true), q, n, S_, sc, cs);
+                ck(cudaMemcpyAsync(rf.snap, rf.tail, (size_t) TS * 4, cudaMemcpyDeviceToDevice, cs), "idx ref snap");
+                for (int t = 0; t < n; ++t)
+                    k::native_qsa_indexer_append(d_raw + (size_t) t * ID, d_steps + (size_t) t * k::kStepCount,
+                                                 0, d_gamma, EPS, rf.bufs, S_, MC5, sc, cs, d_rp + t);
+                ck(cudaStreamSynchronize(cs), "idx post sync");
+                const size_t nrows_i = (size_t) (MC5 / R + 2) * (size_t) ID;
+                const auto codes = down<uint8_t>(i8.pooled8, nrows_i);
+                const auto rows = down<float>(nf.pooled, nrows_i);
+                const auto ref = down<uint8_t>(rf.pooled8, nrows_i);
+                ibad += ndiff(codes, expect8(rows)) + ndiff(codes, ref);
+                ibad += ndiff(down<float>(i8.tail, (size_t) TS), down<float>(nf.tail, (size_t) TS)) +
+                        ndiff(down<float>(i8.tail, (size_t) TS), down<float>(rf.tail, (size_t) TS)) +
+                        ndiff(down<float>(i8.dead, (size_t) ID), down<float>(nf.dead, (size_t) ID)) +
+                        ndiff(down<float>(i8.dead, (size_t) ID), down<float>(rf.dead, (size_t) ID)) +
+                        ndiff(down<float>(i8.snap, (size_t) TS), down<float>(nf.snap, (size_t) TS)) +
+                        ndiff(down<float>(i8.snap, (size_t) TS), down<float>(rf.snap, (size_t) TS)) +
+                        ndiff(down<int32_t>(i8.bpos, 1), down<int32_t>(nf.bpos, 1)) +
+                        ndiff(down<int32_t>(i8.bpos, 1), down<int32_t>(rf.bpos, 1));
+                ip += n;
+            }
+            require("qsa_dec_idx_post: 34 rows (n > 8: PRE + loop) vs oracle and native", ibad == 0,
+                    std::to_string(ibad) + " bytes/words wrong");
+            free_side(i8);
+            free_side(nf);
+            free_side(rf);
+        }
+        // qsa_dec_kv_post_seg: the batch verify launch's per-slot indexer appends with FP8 slots
+        {
+            Side s8[2] = {make_side(MC5, ID, true), make_side(MC5, ID, true)};
+            Side sf[2] = {make_side(MC5, ID, false), make_side(MC5, ID, false)};
+            k::QsaSegSlot hs8[2], hsf[2];
+            const int slot_len2[2] = {5, 4};
+            const int n_tot = 9;
+            for (int i = 0; i < 2; ++i) {
+                seed_side(s8[i], tail_h, dead_h);
+                seed_side(sf[i], tail_h, dead_h);
+                hs8[i].tail = s8[i].tail; hs8[i].dead = s8[i].dead; hs8[i].pooled = s8[i].pooled;
+                hs8[i].pooled_fp8 = s8[i].bufs.pooled_fp8; hs8[i].block_pos = s8[i].bpos;
+                hs8[i].max_cells = (int32_t) MC5; hs8[i].pooled_stride = (int32_t) ID; hs8[i].tail_snap = s8[i].snap;
+                hsf[i].tail = sf[i].tail; hsf[i].dead = sf[i].dead; hsf[i].pooled = sf[i].pooled;
+                hsf[i].block_pos = sf[i].bpos; hsf[i].max_cells = (int32_t) MC5;
+                hsf[i].pooled_stride = (int32_t) ID; hsf[i].tail_snap = sf[i].snap;
+            }
+            const std::vector<float> raws = randvec(rng, (size_t) n_tot * ID, 2.0f);
+            up(d_raw, raws);
+            std::vector<int32_t> stp((size_t) n_tot * k::kStepCount, 0), rp((size_t) n_tot);
+            int row = 0;
+            int base = 0;
+            for (int i = 0; i < 2; ++i) {
+                for (int t = 0; t < slot_len2[i]; ++t, ++row) {
+                    stp[(size_t) row * k::kStepCount + k::kStepPos] = base + t;
+                    rp[(size_t) row] = base + t + 3;
+                }
+                base += 40;
+            }
+            up(d_steps, stp);
+            up(d_rp, rp);
+            std::vector<k::QsaSeg> rows(n_tot), segs = {{0, 0, 5, 0}, {1, 5, 4, 0}};
+            for (int i = 0; i < n_tot; ++i) rows[(size_t) i] = {i < 5 ? 0 : 1, 0, n_tot, 0};
+            k::QsaSeg* d_seg = dalloc<k::QsaSeg>(2);
+            k::QsaSeg* d_rows2 = dalloc<k::QsaSeg>(n_tot);
+            up(d_seg, segs);
+            up(d_rows2, rows);
+            auto run_seg = [&](bool fp8) {
+                k::QsaSegSlot* ds = dalloc<k::QsaSegSlot>(2);
+                ck(cudaMemcpy(ds, fp8 ? hs8 : hsf, sizeof(k::QsaSegSlot) * 2, cudaMemcpyHostToDevice), "seg slots");
+                k::QsaSegTable tab{ds, d_rows2, d_seg, n_tot, 2};
+                k::QsaDecKvPost a;
+                a.idx_raw = d_raw; a.steps = d_steps; a.pos_k = d_rp; a.pos_stride = 1;
+                a.idx_k_norm = d_gamma; a.tail_snap = fp8 ? s8[0].snap : sf[0].snap;
+                a.max_cells = (int) MC5; a.eps = EPS; a.part = 2;
+                a.pooled_fp8 = fp8 ? s8[0].bufs.pooled_fp8 : nullptr;
+                k::qsa_dec_kv_post_seg(a, tab, n_tot, S_, sc, true, cs);
+                ck(cudaStreamSynchronize(cs), "seg post sync");
+                cudaFree(ds);
+            };
+            run_seg(false);
+            run_seg(true);
+            const size_t nrows_s = (size_t) (MC5 / R + 2) * (size_t) ID;
+            long long sbad = 0;
+            for (int i = 0; i < 2; ++i) {
+                const auto codes = down<uint8_t>(s8[i].pooled8, nrows_s);
+                const auto orows = down<float>(sf[i].pooled, nrows_s);
+                sbad += ndiff(codes, expect8(orows));
+                sbad += ndiff(down<float>(s8[i].tail, (size_t) TS), down<float>(sf[i].tail, (size_t) TS)) +
+                        ndiff(down<float>(s8[i].dead, (size_t) ID), down<float>(sf[i].dead, (size_t) ID)) +
+                        ndiff(down<float>(s8[i].snap, (size_t) TS), down<float>(sf[i].snap, (size_t) TS)) +
+                        ndiff(down<int32_t>(s8[i].bpos, 1), down<int32_t>(sf[i].bpos, 1));
+            }
+            require("qsa_dec_kv_post_seg: 2 FP8 slots vs the oracle (bytes, tail, dead, snap, bpos)", sbad == 0,
+                    std::to_string(sbad) + " bytes/words wrong");
+            cudaFree(d_seg);
+            cudaFree(d_rows2);
+            free_side(s8[0]); free_side(s8[1]); free_side(sf[0]); free_side(sf[1]);
         }
         free_side(f8);
         free_side(ff);
