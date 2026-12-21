@@ -267,11 +267,12 @@ int main(int argc, char** argv) {
         a.tail_snap = snap ? (float*) 1 : nullptr; a.max_cells = MAX_CELLS; a.eps = 1e-6f;
         return a;
     };
-    auto q_args = [&](Out& o, int f) {
+    auto q_args = [&](Out& o, int f, int mode) {
         k::QsaDecQPost b;
         b.q_full = qfull + (size_t) f * NH * 2 * HD; b.qcur = o.qcur + (size_t) f * NH * HD; b.pos_q = pos_q + f * NH;
         b.q_norm = qnorm; b.q_idx = o.qidx + (size_t) f * IQ * ID; b.pos_i = pos_i + f * IQ; b.idx_q_norm = iqnorm;
         b.eps = 1e-6f;
+        b.rot = (mode == 6);   // rotated NVFP4 stores rotated keys: the query rotates with them
         return b;
     };
     // the solo chain for segment j of layer l (the kernels the verify window runs on one sequence's rows)
@@ -289,7 +290,7 @@ int main(int argc, char** argv) {
     auto solo_rest = [&](const Window& w, int j, int l, int mode) {
         Slot& x = A[l][w.slot[j]];
         const int f = w.first[j], n = w.len[j];
-        k::qsa_dec_q_post(q_args(O[0], f), n, S_, sc, cs);
+        k::qsa_dec_q_post(q_args(O[0], f, mode), n, S_, sc, cs);
         k::qsa_block_scores(x.pooled, (int64_t) ID, x.dead, O[0].qidx + (size_t) f * IQ * ID, steps + f * k::kStepCount, n, MAXB, S_,
                             O[0].scores + (size_t) f * MAXB, cs);
         k::qsa_block_topk(O[0].scores + (size_t) f * MAXB, steps + f * k::kStepCount, n, MAXB, cap, S_,
@@ -315,7 +316,7 @@ int main(int argc, char** argv) {
     auto seg_rest = [&](const Window& w, int l, int mode) {
         const int Rb = w.Rb > w.R ? w.Rb : w.R;
         const k::QsaSegTable t = seg_table(w, l);
-        k::qsa_dec_q_post(q_args(O[1], 0), Rb, S_, sc, cs);
+        k::qsa_dec_q_post(q_args(O[1], 0, mode), Rb, S_, sc, cs);
         k::qsa_block_scores_seg(t, O[1].qidx, steps, Rb, MAXB, S_, O[1].scores, cs);
         k::qsa_block_topk(O[1].scores, steps, Rb, MAXB, cap, S_, O[1].ids, cs);
         k::qsa_dec_attn_seg(O[1].qcur, t, mode, O[1].ids, steps, cap, S_, O[1].scratch, O[1].attn, Rb, cs, qfull,

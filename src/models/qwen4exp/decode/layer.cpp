@@ -767,7 +767,8 @@ bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometr
     if (dst.kv_mode == 2 || src.kv_mode == 2 || (dst.kv_mode == 1 && !dst.host.present()) ||
         (src.kv_mode == 1 && !src.host.present()) || dst.kv_int8 != src.kv_int8 || dst.kv_q4 != src.kv_q4 ||
         dst.kv_hybrid != src.kv_hybrid || dst.kv_k8v5 != src.kv_k8v5 || dst.kv_rot != src.kv_rot ||
-        dst.kv_fp4 != src.kv_fp4 || dst.idx_fp8 != src.idx_fp8) {
+        dst.kv_fp4 != src.kv_fp4 || dst.idx_fp8 != src.idx_fp8 || dst.kv_disk != nullptr || src.kv_disk != nullptr ||
+        dst.host.ring_blocks > 0 || src.host.ring_blocks > 0) {
         err = "a QSA state copy needs two states of one format, each whole in VRAM or streamed";
         return false;
     }

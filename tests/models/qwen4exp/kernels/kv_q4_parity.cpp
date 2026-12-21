@@ -430,6 +430,10 @@ int main() {
         ck(cudaMemcpy(stg_v_ref.data(), d_vs_ref, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
         ck(cudaMemcpy(stg_k_new.data(), d_ks_new, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
         ck(cudaMemcpy(stg_v_new.data(), d_vs_new, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
+        ck(cudaMemcpy(h_kh_ref.data(), d_kh_ref, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
+        ck(cudaMemcpy(h_vh_ref.data(), d_vh_ref, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
+        ck(cudaMemcpy(h_kh_new.data(), d_kh_new, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
+        ck(cudaMemcpy(h_vh_new.data(), d_vh_new, pool_bytes, cudaMemcpyDeviceToHost), "d2h");
         const bool eq_direct_vram = vram_k_ref == vram_k_new && vram_v_ref == vram_v_new;
         const bool eq_direct_host = h_kh_ref == h_kh_new && h_vh_ref == h_vh_new;
         const bool eq_direct_stg = stg_k_ref == stg_k_new && stg_v_ref == stg_v_new;
