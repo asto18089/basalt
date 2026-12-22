@@ -772,7 +772,13 @@ bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometr
         err = "a QSA state copy needs two states of one format, each whole in VRAM or streamed";
         return false;
     }
-    if (cell0 < 0 || cell1 < cell0 || cell1 > dst.max_cells || cell1 > src.max_cells) {
+    const auto backed_cells = [](const QsaState& st) {
+        int64_t have = st.kv_arena ? st.kv_arena->cells() : st.max_cells;
+        if (st.kv_group) have = std::min(have, st.kv_group->cells());
+        return have;
+    };
+    if (cell0 < 0 || cell1 < cell0 || cell1 > dst.max_cells || cell1 > src.max_cells ||
+        cell1 > backed_cells(dst) || cell1 > backed_cells(src)) {
         err = "a QSA state copy past a state's cells";
         return false;
     }
