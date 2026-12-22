@@ -1,9 +1,10 @@
 // tests/models/qwen4exp/kernels/qsa_scores_parity.cpp - the decode indexer (block scores, then the cluster top-k): the scores bitwise against
 // the per-block reference kernel and within double-precision error of a CPU reference, at the real indexer geometry (tails
 // with and without cells, solo and segmented windows). A row must score the same at every window width; the fp8 keys
-// (--indexer-fp8) bitwise the fp32 readers over the same decoded rows, for the decode entries and the prompt path's own
-// prefill scorers (bf16, two-pass, tensor core). Selection must match the reference top-k on continuous, tied and equal
-// scores. The last section prints a microbench line per kernel with the keys warm in L2 and flushed from it.
+// (--indexer-fp8) bitwise the fp32 readers over the same decoded rows for the prompt path's own prefill scorers (bf16,
+// two-pass, tensor core; the decode-entry and segment FP8 readers live in qsa_scores_fp8_parity.cpp). Selection must
+// match the reference top-k on continuous, tied and equal scores. The last section prints a microbench line per kernel
+// with the keys warm in L2 and flushed from it.
 //   qsa_scores_parity [iters]
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
@@ -260,7 +261,7 @@ int main(int argc, char** argv) {
         // qsa_block_scores_two_pass (tp_keys_kernel<true>, tp_score1_kernel<true>, tp_rescore_kernel<true>,
         // tp_full_kernel<true>; tp_band_kernel reads no keys) and then qsa_block_scores_tc
         // (block_scores_tc_kernel<true>); only a card without tensor cores reaches qsa_block_scores's
-        // generic <true>, which the decode block above already covers. Every reader decodes the codes first
+        // generic <true>, which qsa_scores_fp8_parity covers. Every reader decodes the codes first
         // (qsa_pooled_row4<true>) and runs its own arithmetic unchanged, so each prefill instantiation must
         // come out bitwise its FP32 instantiation over the same decoded rows - also through a session
         // group's interleaved rows (pooled_stride = idx_dim * layers, the state's row every `layers`-th
