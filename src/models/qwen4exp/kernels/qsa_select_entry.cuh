@@ -447,7 +447,7 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
 // the watched block's rank and the cut from them; it writes nothing but its own mapped pinned rows. ====
 namespace {
 
-constexpr int WATCH_ROWS = 32, WATCH_LAYERS = 64, WATCH_SLOTS = WATCH_ROWS * WATCH_LAYERS;
+constexpr int WATCH_ROWS = (int) kQsaWatchPrefillSlot + 1, WATCH_LAYERS = 64, WATCH_SLOTS = WATCH_ROWS * WATCH_LAYERS;
 
 __device__ __forceinline__ float order_key_value(uint32_t k) {
     return __uint_as_float((k & 0x80000000u) ? (k & 0x7fffffffu) : ~k);
@@ -528,6 +528,7 @@ struct WatchState {
     bool tried = false;            // the allocation attempted once
     bool configured = false;       // qsa_watch_configure ran (a negative block keeps the watch off)
     bool said_refused = false;     // the too-wide window logged its refusal once
+    bool refused = false;          // this window's decode range was refused; its flush must not re-log stale rows
     bool verbose = false;          // --diag-qsa-watch-scores: every row, not the last one per layer
 };
 
@@ -569,15 +570,15 @@ int64_t qsa_watch_block() {
 
 void qsa_block_watch(int64_t layer, int64_t slot0, const float* scores, const int32_t* steps, const int32_t* ids,
                      int64_t nq, int64_t max_blocks, int64_t cap, void* stream) {
-    if (!qsa_watch_on() || scores == nullptr || ids == nullptr || nq <= 0 || nq > WATCH_ROWS || layer < 0 ||
-        layer >= WATCH_LAYERS || slot0 < 0 || slot0 + nq > WATCH_ROWS)
-        return;
+    if (!qsa_watch_on()) return;
     WatchState& w = watch_state();
-    if (slot0 < kQsaWatchPrefillSlot && slot0 + nq > kQsaWatchPrefillSlot) {
-        // the prompt path's slot sits inside the row file: a window that would reach it goes unwatched, and
-        // says so once (the rows are [0, 31) for the decode calls; --spec 32 and the widest batch windows
-        // land here)
-        if (!w.said_refused) {
+    const bool hits_prefill = slot0 < kQsaWatchPrefillSlot && slot0 + nq > kQsaWatchPrefillSlot;
+    if (scores == nullptr || ids == nullptr || nq <= 0 || nq > WATCH_ROWS || layer < 0 || layer >= WATCH_LAYERS ||
+        slot0 < 0 || slot0 + nq > WATCH_ROWS || hits_prefill) {
+        w.refused = true;
+        // the prompt path's slot sits inside the row file: a window that would reach it (or one wider than
+        // the watch's rows) goes unwatched, and says so once
+        if (hits_prefill && !w.said_refused) {
             w.said_refused = true;
             basalt::log::info("basalt qsa watch", "a window of %lld rows does not fit the watch's rows [0, %d): its windows go unwatched",
                               (long long) nq, (int) kQsaWatchPrefillSlot);
@@ -610,10 +611,15 @@ void qsa_watch_flush(int rows, const char* tag) {
                                  (double) o.watch_score, (double) o.cut_score, o.watch_sel, o.sel_blocks);
         }
     }
+    if (w.refused) {   // this window's decode calls wrote nothing: its rows are the previous window's
+        w.refused = false;
+        return;
+    }
+    const int nrows = rows > (int) kQsaWatchPrefillSlot ? (int) kQsaWatchPrefillSlot : rows;
     for (int64_t l = 0; l < WATCH_LAYERS; ++l) {
         const QsaWatchOut* base = w.host + (std::size_t) l * WATCH_ROWS;
-        const int last = rows - 1;   // the call's last row: the position whose forward emits the next token
-        for (int r = 0; r < rows; ++r) {
+        const int last = nrows - 1;   // the call's last row: the position whose forward emits the next token
+        for (int r = 0; r < nrows; ++r) {
             const QsaWatchOut& o = base[r];
             if (o.n_kv <= 0) break;   // a layer that wrote nothing (not a qsa layer, or a stale row past its call)
             if (!w.verbose && r != last) continue;

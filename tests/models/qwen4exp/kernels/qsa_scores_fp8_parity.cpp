@@ -1,10 +1,12 @@
 // tests/models/qwen4exp/kernels/qsa_scores_fp8_parity.cpp - the QSA indexer's E4M3 pooled keys (`--indexer-fp8`): the
-// FP8 scorers (decode entry, generic, BF16 MMA, TC 3xTF32, two-pass and wide) bitwise against the FP32 readers over the
-// decoded values and within the double-precision CPU bound, including keys in E4M3's subnormal range.
+// FP8 scorers (decode entry, generic, segment, BF16 MMA, TC 3xTF32, two-pass and wide) bitwise against the FP32
+// readers over the decoded values and within the double-precision CPU bound, including keys in E4M3's subnormal range
+// and the 32-row solo window across the selection threshold.
 //   qsa_scores_fp8_parity
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "nvfp4_oracle.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_two_pass.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
@@ -41,6 +43,7 @@ const k::QsaShapes S_ = k::qsa_real_shapes();
 const int IQ = (int) S_.idx_n_head, ID = (int) S_.idx_dim, R = (int) S_.idx_block;
 int g_fail = 0;
 const int64_t MAXB = 32769;   // 131,076 cells
+constexpr int solo_rows = k::kVerifySegMaxT;
 }  // namespace
 
 int main() {
@@ -52,14 +55,14 @@ int main() {
     float *d_pooled = dalloc<float>(pooled.size()), *d_dead = dalloc<float>(dead.size());
     up(d_pooled, pooled);
     up(d_dead, dead);
-    float* d_q = dalloc<float>((size_t) 16 * IQ * ID);
-    int32_t* d_steps = dalloc<int32_t>(16 * k::kStepCount);
-    float *d_a = dalloc<float>((size_t) 16 * MAXB), *d_b = dalloc<float>((size_t) 16 * MAXB);
+    float* d_q = dalloc<float>((size_t) solo_rows * IQ * ID);
+    int32_t* d_steps = dalloc<int32_t>(solo_rows * k::kStepCount);
+    float *d_a = dalloc<float>((size_t) solo_rows * MAXB), *d_b = dalloc<float>((size_t) solo_rows * MAXB);
     cudaStream_t st = nullptr;
     ck(cudaStreamCreate(&st), "stream");
 
     struct Case { const char* label; int nq; std::vector<int> nbid; std::vector<int> nkv; };
-    const std::vector<Case> cases = {
+    std::vector<Case> cases = {
         {"1 row, 12.5k blocks, tail", 1, {12500}, {50003}},
         {"3 rows, tail and none", 3, {12500, 12501, 12501}, {50003, 50004, 50006}},
         {"8 rows, mixed lengths", 8, {16000, 100, 31, 32, 33, 8000, 12500, 1}, {64001, 401, 126, 129, 134, 32002, 50000, 4}},
@@ -70,6 +73,13 @@ int main() {
         {"7 rows at 131K and short", 7, {32766, 32766, 1000, 32767, 0, 32767, 32768}, {131064, 131065, 4001, 131068, 2, 131071, 131072}},
         {"8 rows at 131K", 8, {32761, 32762, 32763, 32764, 32765, 32766, 32767, 32768}, {131044, 131049, 131053, 131058, 131061, 131066, 131070, 131072}},
     };
+    // Span the selection threshold at the 32-row solo width (upstream's wide-window case, in FP8 too).
+    Case& wide = cases.emplace_back(Case{"wide, selection threshold", solo_rows, {}, {}});
+    for (int i = 0; i < solo_rows; ++i) {
+        const int cells = (int) S_.idx_top_k - solo_rows / 2 + i;
+        wide.nkv.push_back(cells);
+        wide.nbid.push_back(cells / R);
+    }
 
     {   // --indexer-fp8: the pooled keys as plain E4M3 codes (kv4_e4m3_code, SATFINITE +-448 - not the NVFP4
         // per-16-scale format; one byte per pooled value, no scale).  The FP8 readers decode first
@@ -86,7 +96,7 @@ int main() {
         }
         uint8_t* d_pooled8 = dalloc<uint8_t>(pooled8.size());
         float* d_recoded = dalloc<float>(recoded.size());
-        float* d_c = dalloc<float>((size_t) 16 * MAXB);
+        float* d_c = dalloc<float>((size_t) solo_rows * MAXB);
         up(d_pooled8, pooled8);
         up(d_recoded, recoded);
         for (const Case& c : cases) {
@@ -96,7 +106,7 @@ int main() {
             for (int i = 0; i < c.nq; ++i) {
                 steps[i * k::kStepCount + k::kStepNKv] = c.nkv[i];
                 steps[i * k::kStepCount + k::kStepNBid] = c.nbid[i];
-                steps[i * k::kStepCount + k::kStepWidth] = 1;
+                steps[i * k::kStepCount + k::kStepWidth] = c.nq == solo_rows ? (int) k::qsa_selection_width(c.nkv[i], S_) : 1;
             }
             up(d_q, q);
             up(d_steps, steps);
@@ -150,7 +160,7 @@ int main() {
         // arithmetic at another geometry, the same bound.  Three magnitudes: unit-RMS-like keys, keys in
         // E4M3's subnormal range (all |k| < 2^-6) and a mix of the two - the subnormal codes must decode
         // exactly and score as their decoded values everywhere.
-        const int nq_cap = 16;
+        const int nq_cap = solo_rows;
         auto codes_of = [](const std::vector<float>& x) {
             std::vector<uint8_t> c(x.size());
             for (size_t i = 0; i < x.size(); ++i)
@@ -368,6 +378,63 @@ int main() {
         }
     }
 
+
+    {   // FP8 segment scorer: one slot of 8 queries (score_seg_run<8, true>) over interleaved byte rows
+        constexpr int nq = 8;
+        const int64_t ps2 = 2 * (int64_t) ID;
+        std::vector<uint8_t> p8s((size_t) MAXB * ps2, 0);
+        for (int64_t r = 0; r < MAXB; ++r)
+            for (int d = 0; d < ID; ++d) {
+                const float v = pooled[(size_t) (r * ID + d)];
+                p8s[(size_t) (r * ps2 + d)] = (uint8_t) (nvfp4::e4m3_magnitude_code(v) | (std::signbit(v) ? 0x80u : 0u));
+            }
+        uint8_t* d_p8s = dalloc<uint8_t>(p8s.size());
+        up(d_p8s, p8s);
+        k::QsaSegSlot slot;
+        slot.pooled = d_pooled;
+        slot.pooled_fp8 = d_p8s;
+        slot.dead = d_dead;
+        slot.pooled_stride = (int32_t) ps2;
+        slot.max_cells = (int32_t) (MAXB * R);
+        k::QsaSegSlot* d_slot = dalloc<k::QsaSegSlot>(1);
+        ck(cudaMemcpy(d_slot, &slot, sizeof slot, cudaMemcpyHostToDevice), "seg slot");
+        std::vector<k::QsaSeg> rows(nq);
+        for (int i = 0; i < nq; ++i) rows[(size_t) i] = {0, 0, nq, 0};
+        k::QsaSeg* d_rows = dalloc<k::QsaSeg>(nq);
+        up(d_rows, rows);
+        const k::QsaSegTable tab{d_slot, d_rows, d_rows, nq, 1};
+        const int nkv_s[nq] = {31, 32, 33, 511, 512, 513, 50003, 50004};
+        std::vector<float> qs((size_t) nq * IQ * ID);
+        for (auto& x : qs) x = nd(rng);
+        std::vector<int32_t> sts((size_t) nq * k::kStepCount, 0);
+        for (int i = 0; i < nq; ++i) {
+            sts[(size_t) i * k::kStepCount + k::kStepNKv] = nkv_s[i];
+            sts[(size_t) i * k::kStepCount + k::kStepNBid] = nkv_s[i] / R;
+            sts[(size_t) i * k::kStepCount + k::kStepWidth] = 1;
+        }
+        up(d_q, qs);
+        up(d_steps, sts);
+        ck(cudaMemset(d_a, 0, (size_t) nq * MAXB * 4), "z");
+        k::qsa_block_scores_seg(tab, d_q, d_steps, nq, MAXB, S_, d_a, st, true, d_p8s);
+        ck(cudaStreamSynchronize(st), "seg fp8 sync");
+        const auto got = down(d_a, (size_t) nq * MAXB);
+        bool same = true;
+        for (int i = 0; i < nq; ++i) {
+            ck(cudaMemset(d_b, 0, (size_t) MAXB * 4), "z");
+            k::qsa_block_scores(d_pooled, ps2, d_dead, d_q + (size_t) i * IQ * ID,
+                                d_steps + (size_t) i * k::kStepCount, 1, MAXB, S_, d_b, st, nkv_s[i] / R + 1,
+                                false, d_p8s);
+            ck(cudaStreamSynchronize(st), "seg fp8 ref sync");
+            const auto ref = down(d_b, (size_t) MAXB);
+            same = same && std::memcmp(got.data() + (size_t) i * MAXB, ref.data(), (size_t) MAXB * 4) == 0;
+        }
+        g_fail += !same;
+        std::printf("%-30s segment fp8 (8 rows, interleaved byte stride): %s  %s\n", "NQ=8 FP8 instantiation",
+                    same ? "bitwise" : "DIFFERS", same ? "ok" : "FAIL");
+        cudaFree(d_slot);
+        cudaFree(d_rows);
+        cudaFree(d_p8s);
+    }
 
     std::printf("qsa_scores_fp8_parity: %s\n", g_fail ? "FAIL" : "OK");
     return g_fail ? 1 : 0;

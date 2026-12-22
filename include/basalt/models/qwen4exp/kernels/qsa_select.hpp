@@ -110,12 +110,12 @@ int64_t qsa_watch_block();
 /// The watch row of `nq` selection rows into the mapped rows `[slot0, slot0 + nq)` of `layer`.  Flag-gated:
 /// returns immediately when the watch is off.  `scores` is `[nq, max_blocks]` as the scorer wrote it,
 /// `ids` `[nq, cap]` as the selection wrote it; both stay untouched.  The decode calls' rows stay in
-/// `[0, 31)`: a range reaching the prompt path's slot is refused.
+/// `[0, kQsaWatchPrefillSlot)`: a range reaching the prompt path's slot is refused.
 void qsa_block_watch(int64_t layer, int64_t slot0, const float* scores, const int32_t* steps, const int32_t* ids,
                      int64_t nq, int64_t max_blocks, int64_t cap, void* stream);
-/// The watch row slot of the prompt path's last row (the watch leaves the window rows `[0, 31)` to the
-/// decode calls of up to 31 rows).
-inline constexpr int64_t kQsaWatchPrefillSlot = 31;
+/// The watch row slot of the prompt path's last row (the watch leaves the window rows `[0, 32)` to the
+/// decode calls of up to 32 rows, the verify window's maximum width).
+inline constexpr int64_t kQsaWatchPrefillSlot = 32;
 /// Logs the watch rows the finished window's decode calls wrote: rows `[0, rows)` of every layer that has
 /// any (the QSA layers; the others stay zero).  `tag` names the caller in the lines.  One line per layer
 /// (the last row of the call), or every row with `--diag-qsa-watch-scores`; the prompt path's last-row

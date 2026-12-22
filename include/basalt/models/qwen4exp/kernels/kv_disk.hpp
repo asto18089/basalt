@@ -23,8 +23,10 @@ namespace basalt::kernels {
 inline constexpr int64_t kKvDiskPageBytes = 4096;
 /// Default per-layer circular host ring capacity in blocks (512 blocks = 2048 tokens).
 inline constexpr int64_t kKvDiskDefaultRingBlocks = 512;
-/// Maximum distinct blocks a single 8-row verify window (main's widest: 8 queries x 514 blocks) can select: the
-/// staging floor. Wider windows size their staging with kv_disk_staging_blocks.
+/// Maximum distinct blocks for an eight-query verify window at the default 2,048-cell selection budget
+/// (the legacy 4,112 floor kept for the disk-parity fixtures).  Live sizing uses
+/// `kv_disk_staging_blocks(s, qsa_kv_window_rows())`, which follows the 32-row window limit and doubles
+/// the selection budget under --indexer-fp8.
 inline constexpr int64_t kKvDiskMaxWindowBlocks = 4112;
 /// Bounded wait timeout (30 s) for host disk read completion before aborting via wait_abort.
 inline constexpr uint64_t kKvDiskWaitTimeoutNs = 30000000000ull;

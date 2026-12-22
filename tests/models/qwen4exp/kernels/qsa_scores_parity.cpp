@@ -10,7 +10,6 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "nvfp4_oracle.hpp"   // the host E4M3 codec: e4m3_magnitude_code is kv4_e4m3_code's arithmetic (checked against the codebook search by kv_nvfp4_parity)
 #include "basalt/models/qwen4exp/kernels/qsa_two_pass.hpp"
-#include "basalt/kernels/bf16_bits.hpp"
 
 #include <cuda_runtime.h>
 

@@ -49,7 +49,7 @@ struct QsaCommitLayer {
     uint8_t* pooled_fp8 = nullptr;   ///< the E4M3 pooled keys (QsaIndexerBuffers::pooled_fp8); one of the two
     int32_t* block_pos = nullptr;
     int max_cells = 0;
-    int pooled_stride = 0;   ///< floats from a pooled row to the next
+    int pooled_stride = 0;   ///< bytes (FP8) or floats from a pooled row to the next
 };
 struct QsaCommitLayers {
     QsaCommitLayer layer[kQsaCommitMaxLayers];

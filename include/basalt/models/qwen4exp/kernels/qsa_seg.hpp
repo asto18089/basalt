@@ -50,7 +50,7 @@ struct QsaSegSlot {
     float* tail_snap = nullptr;                       ///< ((idx_block - 1) * idx_dim) floats: the tail before the window
     int32_t* block_pos = nullptr;
     int32_t max_cells = 0;
-    int32_t pooled_stride = 0;                        ///< floats from a pooled row to the next
+    int32_t pooled_stride = 0;                        ///< bytes (FP8) or floats from a pooled row to the next
     uint8_t *k_q4 = nullptr, *v_q4 = nullptr;   ///< NVFP4 pools; the host copies travel in `host`
     bool kv_fp4 = false;                        ///< the pools hold NVFP4 (E2M1 + E4M3/16)
 
