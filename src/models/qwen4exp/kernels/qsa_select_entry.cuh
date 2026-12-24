@@ -9,6 +9,7 @@
 #include "qsa_select_topk.cuh"
 
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/core/peer_experts.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
@@ -488,7 +489,7 @@ __global__ void __launch_bounds__(TOPK_T) block_watch_kernel(const float* __rest
             if (b == watch) continue;
             const unsigned k = order_key(sc[b]);
             if (k > wk) ++gt;
-            else if (k == wk) ++eqlo;   // ties go to the lowest index: these rank ahead
+            else if (k == wk && b < watch) ++eqlo;   // ties go to the lowest index: only lower ones rank ahead
         }
         atomicAdd(&s_gt, gt);
         atomicAdd(&s_eqlo, eqlo);
@@ -529,6 +530,7 @@ struct WatchState {
     bool configured = false;       // qsa_watch_configure ran (a negative block keeps the watch off)
     bool said_refused = false;     // the too-wide window logged its refusal once
     bool refused = false;          // this window's decode range was refused; its flush must not re-log stale rows
+    bool prefill_pending = false;  // the prompt path wrote slot kQsaWatchPrefillSlot; the next flush logs it once
     bool verbose = false;          // --diag-qsa-watch-scores: every row, not the last one per layer
 };
 
@@ -551,7 +553,8 @@ bool qsa_watch_on() {
     if (w.tried) return w.host != nullptr;
     w.tried = true;
     if (!w.configured || w.block < 0) return false;
-    if (cudaHostAlloc((void**) &w.host, (size_t) WATCH_SLOTS * sizeof(QsaWatchOut), cudaHostAllocMapped) != cudaSuccess ||
+    if (cudaHostAlloc((void**) &w.host, (size_t) WATCH_SLOTS * sizeof(QsaWatchOut),
+                      cudaHostAllocMapped | (basalt::core::peer_portable() ? cudaHostAllocPortable : 0)) != cudaSuccess ||
         cudaHostGetDevicePointer((void**) &w.dev, w.host, 0) != cudaSuccess) {
         basalt::log::error("basalt qsa watch", "the mapped watch rows failed: %s", cudaGetErrorString(cudaGetLastError()));
         w.host = nullptr;
@@ -590,18 +593,18 @@ void qsa_block_watch(int64_t layer, int64_t slot0, const float* scores, const in
                                                                             w.dev + (std::size_t) layer * WATCH_ROWS);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) basalt::log::error("basalt qsa watch", "layer %lld: %s", (long long) layer, cudaGetErrorString(e));
+    else if (slot0 == kQsaWatchPrefillSlot) w.prefill_pending = true;
 }
 
 void qsa_watch_flush(int rows, const char* tag) {
     static unsigned long long windows = 0;
-    static bool prefill_said = false;
     WatchState& w = watch_state();
     if (!qsa_watch_on() || rows <= 0) return;
     ++windows;
     // the prompt path's last-row rows (slot kQsaWatchPrefillSlot of every layer) go out once, at the first
     // decode flush after the prompt: the first window's own rows overwrite only [0, rows)
-    if (!prefill_said) {
-        prefill_said = true;
+    if (w.prefill_pending) {
+        w.prefill_pending = false;
         for (int64_t l = 0; l < WATCH_LAYERS; ++l) {
             const QsaWatchOut& o = w.host[(std::size_t) l * WATCH_ROWS + kQsaWatchPrefillSlot];
             if (o.n_kv > 0)
