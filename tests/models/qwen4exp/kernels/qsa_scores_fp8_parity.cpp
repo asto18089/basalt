@@ -176,6 +176,11 @@ int main() {
         const char* scale_names[3] = {"unit", "sub", "mix"};
         struct Reader { const char* name; bool ran; };
         Reader readers[3] = {{"bf16", false}, {"3xtf32", false}, {"wide", false}};
+        int cc_major = 0;
+        ck(cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, 0), "cc");
+        const bool tc_card = cc_major >= 8;
+        const bool bf_ready = k::qsa_block_scores_bf16_ready(S_);
+        const bool tc_expected = tc_card && ID == 128;
         for (int sc_i = 0; sc_i < 3; ++sc_i) {
             std::vector<float> pooled_s(pooled.size());
             for (size_t i = 0; i < pooled.size(); ++i) pooled_s[i] = pooled[i] * scales[sc_i];
@@ -201,15 +206,14 @@ int main() {
                 float* d_f32 = dalloc<float>((size_t) c.nq * MAXB);      // the fp32 reader on the decoded rows
                 float* d_tc = dalloc<float>((size_t) c.nq * MAXB);       // the 3xTF32 reader (the two-pass reference row)
                 k::qsa_block_scores(d_pr, (int64_t) ID, d_dead, d_q, d_steps, c.nq, MAXB, S_, d_f32, st, active, false);
-                const bool bf_ok = k::qsa_block_scores_bf16_ready(S_) &&
-                                   k::qsa_block_scores_bf16(d_pr, (int64_t) ID, d_dead, d_q, d_steps, c.nq, MAXB, S_,
-                                                            d_fp8, st, active, d_pc);
-                if (sc_i == 0) readers[0].ran = readers[0].ran || bf_ok;
+                const bool bf_ok = bf_ready && k::qsa_block_scores_bf16(d_pr, (int64_t) ID, d_dead, d_q, d_steps, c.nq,
+                                                                        MAXB, S_, d_fp8, st, active, d_pc);
+                if (sc_i == 0) readers[0].ran = readers[0].ran || bf_ready;
                 bool tc_ok = false;
-                if (ID == 128)
+                if (tc_expected)
                     tc_ok = k::qsa_block_scores_tc(d_pr, (int64_t) ID, d_dead, d_q, d_steps, c.nq, MAXB, S_, d_tc,
                                                    st, active, d_pc);
-                if (sc_i == 0) readers[1].ran = readers[1].ran || tc_ok;
+                if (sc_i == 0) readers[1].ran = readers[1].ran || tc_expected;
                 ck(cudaStreamSynchronize(st), "sync");
                 const auto bf = down(d_fp8, (size_t) c.nq * MAXB), f32 = down(d_f32, (size_t) c.nq * MAXB),
                            tc = down(d_tc, (size_t) c.nq * MAXB);
@@ -253,8 +257,8 @@ int main() {
                 // the fence on the fp32 reference is loose on purpose: a head whose dot sits near zero flips
                 // to the other relu side under the operand rounding and moves the score by a whole head's
                 // dot, so a percent-level fence would assert luck, not arithmetic
-                const bool bf_pass = !bf_ok || (bf_dev < 2e-4 && bf_far < 0.15 && bf_tail);
-                const bool tc_pass = !tc_ok || tc_dev < 5e-5;
+                const bool bf_pass = !bf_ready || (bf_ok && bf_dev < 2e-4 && bf_far < 0.15 && bf_tail);
+                const bool tc_pass = !tc_expected || (tc_ok && tc_dev < 5e-5);
                 g_fail += !bf_pass + !tc_pass;
                 std::printf("%-30s keys %-4s: bf16 vs cpu(bf16 operands) %.3g, vs cpu(fp32) %.3g, tail %s; "
                             "3xtf32 vs cpu %.3g  %s\n", c.label, scale_names[sc_i], bf_dev, bf_far,
