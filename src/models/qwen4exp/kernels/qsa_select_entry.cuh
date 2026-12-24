@@ -9,7 +9,6 @@
 #include "qsa_select_topk.cuh"
 
 #include "basalt/kernels/pdl.hpp"
-#include "basalt/core/peer_experts.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
@@ -554,7 +553,7 @@ bool qsa_watch_on() {
     w.tried = true;
     if (!w.configured || w.block < 0) return false;
     if (cudaHostAlloc((void**) &w.host, (size_t) WATCH_SLOTS * sizeof(QsaWatchOut),
-                      cudaHostAllocMapped | (basalt::core::peer_portable() ? cudaHostAllocPortable : 0)) != cudaSuccess ||
+                      cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
         cudaHostGetDevicePointer((void**) &w.dev, w.host, 0) != cudaSuccess) {
         basalt::log::error("basalt qsa watch", "the mapped watch rows failed: %s", cudaGetErrorString(cudaGetLastError()));
         w.host = nullptr;
