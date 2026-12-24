@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace basalt::core;
@@ -130,6 +131,19 @@ void copy_cells_domains() {
             CHECK(cudaMalloc(&p, bytes ? bytes : 1) == cudaSuccess);
             mem.push_back({p, bytes});
             return p;
+        }
+        Side() = default;
+        Side(const Side&) = delete;
+        Side& operator=(const Side&) = delete;
+        Side(Side&& o) noexcept : st(o.st), mem(std::move(o.mem)) { o.mem.clear(); }
+        Side& operator=(Side&& o) noexcept {
+            if (this != &o) {
+                for (auto& [p, n] : mem) cudaFree(p);
+                st = o.st;
+                mem = std::move(o.mem);
+                o.mem.clear();
+            }
+            return *this;
         }
         ~Side() {
             for (auto& [p, n] : mem) cudaFree(p);
@@ -264,7 +278,7 @@ void copy_cells_domains() {
         // fire the kv_q4 clause, not the rotation one
         Side q40 = make(true, false, false);
         q40.st.kv_q4 = true;
-        Side f16 = make(false, false, false);
+        Side f16 = make(true, false, false);   // same rotation domain as q40: only kv_q4 differs
         refuses("q4_0 into fp16", f16, q40);
         refuses("fp16 into q4_0", q40, f16);
         // nvfp4 against q4_0: both are q4 rows with the same rotation, so kv_fp4 is the only differing
@@ -283,6 +297,14 @@ void copy_cells_domains() {
         streamed.st.kv_mode = 1;   // streamed, but no host copy: the guard wants each side whole or hosted
         refuses("a streamed state without its host copy", whole, streamed);
         refuses("a whole state into one streamed without its host copy", streamed, whole);
+        Side disk = make(false, true, false);
+        disk.st.kv_disk = reinterpret_cast<basalt::kernels::KvDiskBacking*>(static_cast<uintptr_t>(1));
+        refuses("a disk-backed state into a whole one", whole, disk);
+        refuses("a whole state into a disk-backed one", disk, whole);
+        Side ring = make(false, true, false);
+        ring.st.host.ring_blocks = 1;   // streamed through the --kv-disk ring, not a full host copy
+        refuses("a ring-hosted state into a whole one", whole, ring);
+        refuses("a whole state into a ring-hosted one", ring, whole);
     }
     {
         auto refuses_extent = [&](const char* what, Side& dst, Side& src, int64_t c0, int64_t c1) {

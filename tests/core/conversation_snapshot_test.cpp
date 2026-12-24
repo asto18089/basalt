@@ -591,7 +591,7 @@ void grouped_indexer_state(bool fp8) {
         QsaState st{};
         st.kv_q4 = true; st.kv_fp4 = true; st.kv_rot = true;
         st.kv_mode = 0; st.n_pages = pages; st.n_slots = pages; st.max_cells = cells;
-        st.page_mul = layers; st.kv_group = &arena;
+        st.page_mul = layers; st.kv_group = &arena; st.idx_pooled_grouped = true;
         st.k_q4 = kv1 + (size_t) t * page_kv;
         st.v_q4 = kv2 + (size_t) t * page_kv;
         st.idx_pooled_rows = (int64_t) state_rows;

@@ -2,7 +2,8 @@
 // the per-block reference kernel and within double-precision error of a CPU reference, at the real indexer geometry (tails
 // with and without cells, solo and segmented windows). A row must score the same at every window width; the fp8 keys
 // (--indexer-fp8) bitwise the fp32 readers over the same decoded rows for the prompt path's own prefill scorers (bf16,
-// two-pass, tensor core; the decode-entry and segment FP8 readers live in qsa_scores_fp8_parity.cpp). Selection must
+// two-pass, tensor core; the decode-entry and wide FP8 readers live in qsa_scores_fp8_parity.cpp and the
+// small segment case stays here). Selection must
 // match the reference top-k on continuous, tied and equal scores. The last section prints a microbench line per kernel
 // with the keys warm in L2 and flushed from it.
 //   qsa_scores_parity [iters]
@@ -277,20 +278,20 @@ int main(int argc, char** argv) {
         }
         uint8_t* d_codes = dalloc<uint8_t>(codes.size());
         float* d_dec = dalloc<float>(decoded.size());
-        float *d_pf8 = dalloc<float>((size_t) 16 * MAXB), *d_pf32 = dalloc<float>((size_t) 16 * MAXB);
+        float *d_pf8 = dalloc<float>((size_t) solo_rows * MAXB), *d_pf32 = dalloc<float>((size_t) solo_rows * MAXB);
         // the tc pair's own rows: the calls run unordered on one stream, so a bf16 call into the same rows
         // would overwrite the tc bytes before their compare reads them
-        float *d_tc8 = dalloc<float>((size_t) 16 * MAXB), *d_tc32 = dalloc<float>((size_t) 16 * MAXB);
+        float *d_tc8 = dalloc<float>((size_t) solo_rows * MAXB), *d_tc32 = dalloc<float>((size_t) solo_rows * MAXB);
         up(d_codes, codes);
         up(d_dec, decoded);
-        for (const Case* c : {&cases[1], &cases[4], &cases[7]}) {
+        for (const Case* c : {&cases[1], &cases[4], &cases[7], &cases[9]}) {
             std::vector<float> q((size_t) c->nq * IQ * ID);
             for (auto& x : q) x = nd(rng);
             std::vector<int32_t> steps((size_t) c->nq * k::kStepCount, 0);
             for (int i = 0; i < c->nq; ++i) {
                 steps[i * k::kStepCount + k::kStepNKv] = c->nkv[i];
                 steps[i * k::kStepCount + k::kStepNBid] = c->nbid[i];
-                steps[i * k::kStepCount + k::kStepWidth] = 1;
+                steps[i * k::kStepCount + k::kStepWidth] = c->nq == solo_rows ? (int) k::qsa_selection_width(c->nkv[i], S_) : 1;
             }
             up(d_q, q);
             up(d_steps, steps);
@@ -342,7 +343,7 @@ int main(int argc, char** argv) {
             for (int i = 0; i < c->nq; ++i) {
                 steps[i * k::kStepCount + k::kStepNKv] = c->nkv[i];
                 steps[i * k::kStepCount + k::kStepNBid] = c->nbid[i];
-                steps[i * k::kStepCount + k::kStepWidth] = 1;
+                steps[i * k::kStepCount + k::kStepWidth] = c->nq == solo_rows ? (int) k::qsa_selection_width(c->nkv[i], S_) : 1;
             }
             up(d_q, q);
             up(d_steps, steps);
