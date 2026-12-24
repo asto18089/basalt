@@ -2,7 +2,6 @@
 #include "basalt/models/qwen4exp/options.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "models/qwen4exp/cli/options.hpp"
-#include "basalt/models/qwen4exp/decode/layer.hpp"
 
 #include <cstdio>
 #include <cstring>

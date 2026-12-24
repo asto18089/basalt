@@ -193,7 +193,7 @@ half-size cache. nvfp4 is opt-in for that reason. On quality suite v2 with the p
 score protocol against the engine's fp16 KV reference (455 positions): top-1 100% in all of int8, nvfp4 and nvfp4-direct,
 KL 0.0118 / 0.0185 / 0.0237 — the direct-vs-rotated gap is the same order as the rotated-vs-int8 one. The mode composes
 with `--indexer-fp8`: the pooled-key storage and the KV rotation domain are independent, so the pairing carries
-`--indexer-fp8`'s terms (the doubled decode/verify selection budget, the 40,960-cell resident minimum) beside
+`--indexer-fp8`'s terms (the doubled decode/verify selection budget, the 40,960-cell resident floor) beside
 nvfp4-direct's own solo-window cost.
 
 ### Published pack: INT8, NVFP4 and K8V5

@@ -10,7 +10,8 @@
 //   3. a query's output is bitwise the same when it is computed in a different batch at a different position (nine
 //      sub-batches: off the tile grid, a batch of one, the chunk's tail);
 //   4. int8, fp16 and NVFP4 KV: the gated entry (`qsa_prompt_attn_gated`) is bitwise the unfused sequence - for
-//      NVFP4 rotate q, the warp kernel on the rotated copy, rotate the output back, `gate_attn` - and for NVFP4
+//      rotated NVFP4 rotate q, the warp kernel on the rotated copy, rotate the output back, `gate_attn`; for
+//      nvfp4-direct (`kv_rot` false) the gather kernel leaves q and the output unrotated - and for NVFP4
 //      both sides are timed;
 //   5. int8: the union prompt kernel reads a group stored with an inf scale as zero - every output value finite;
 // then times both over a prompt chunk (the old one in batches of 32, as src/models/qwen4exp/prefill/qsa.cpp calls it).
@@ -422,8 +423,9 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {
         cudaFree(d_union);
         cudaFree(d_uscratch);
     }
-    const bool tc_bounds = fmt != 4;   // int8, fp16 and rotated NVFP4 take the tensor-core bounds; nvfp4-direct,
-                                       // like the old 4-bit modes, the looser bounds (its sums run through fp16 halves)
+    const bool tc_bounds = fmt != 4;   // int8, fp16 and rotated NVFP4 take the tensor-core bounds; nvfp4-direct
+                                       // keeps the looser vs-FP64 bound (its sums run through fp16 halves) but the
+                                       // tighter 1e-4 bound against the old kernel
     const bool ok1 = tc_bounds ? err_new <= 1.5e-3 * ref_scale : err_new <= std::max(4.0 * err_old, 1e-6 * ref_scale);
     const bool ok2 = (tc_bounds ? diff <= 2e-3 * scale : diff <= 1e-4 * scale) && same && gate_same;
     const bool okf = bad_new == 0 && bad_old == 0;   // every output sample must be finite to mean anything

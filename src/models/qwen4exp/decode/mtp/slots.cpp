@@ -690,6 +690,7 @@ bool MtpDrafter::slot_pass(const SlotDraft* s, int n, const int* orig, const int
             kp.pos_k = pb_.pos + (size_t) a0 * NH; kp.pos_stride = (int) NH;
             kp.k_norm = f32("self_attn.k_norm.weight"); kp.steps = pb_.step + (size_t) a0 * 4;
             kp.k_q = st_.k_q; kp.v_q = st_.v_q; kp.k_scale = st_.k_scale; kp.v_scale = st_.v_scale;
+            kp.kv_rot = st_.kv_rot;
             kp.page_table = view_tabs_ + (size_t) (s[i].id + 1) * (size_t) np; kp.host = st_.host; kp.eps = EPS;
             if (fault == 3 && i == 0) continue;   // the check's planted fault: a slot's appends left out
             qsa_dec_kv_post(kp, s[i].T, sh, rope_scaling(), cs);
